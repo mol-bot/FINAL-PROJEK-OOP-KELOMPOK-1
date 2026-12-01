@@ -514,3 +514,221 @@ public class StokKedaluwarsaApp extends JFrame {
         pg.add(tp, BorderLayout.CENTER);
         return pg;
     }
+// ===================== MENU 2: BATCH MASUK =====================
+    JComponent batchMasuk() {
+        JPanel pg = page("Manajemen Batch Masuk", "Setiap kedatangan barang dicatat sebagai batch terpisah. Tanggal masuk otomatis hari ini.");
+        JComboBox<String> ci = new JComboBox<>();
+        JLabel lm = new JLabel(LocalDate.now().toString()); lm.setFont(lm.getFont().deriveFont(Font.BOLD));
+        DatePick fe = new DatePick(LocalDate.now());
+        JTextField fq = new JTextField(8);
+        JLabel prev = new JLabel("-"); prev.setFont(prev.getFont().deriveFont(Font.BOLD, 14f)); prev.setForeground(TEAL);
+        Runnable upd = () -> {
+            lm.setText(LocalDate.now().toString());
+            Item it = ci.getSelectedItem() == null ? null : item(firstPart(ci.getSelectedItem()));
+            prev.setText(it == null ? "-" : genBatchId(it, LocalDate.now()));
+        };
+        ci.addActionListener(e -> upd.run());
+        JPanel f = form();
+        row(f, 0, "Barang", ci); row(f, 1, "Tanggal Masuk (otomatis hari ini)", lm); row(f, 2, "Tanggal Kedaluwarsa (pilih)", fe);
+        row(f, 3, "Jumlah", fq); row(f, 4, "Batch ID (otomatis)", prev);
+        JButton add = new JButton("Simpan Batch");
+        BT bt = new BT(() -> b -> !b.musnah);
+        add.addActionListener(e -> {
+            if (ci.getSelectedItem() == null) { err("Belum ada item. Tambahkan dulu di Menu 1."); return; }
+            Item it = item(firstPart(ci.getSelectedItem()));
+            LocalDate m = LocalDate.now(), x = fe.get();
+            Double q = parseNum(fq.getText());
+            if (x.isBefore(m)) { err("Tanggal kedaluwarsa tidak boleh sebelum hari ini (" + m + ")."); return; }
+            if (q == null || q <= 0) { err("Jumlah harus lebih dari 0."); return; }
+            String id = genBatchId(it, m);
+            if (!ok("Simpan batch baru?\n\nBatch ID: " + id + "\nBarang: " + it.nama + "\nJumlah: " + fmt(q) + " " + it.satuan
+                    + "\nTanggal masuk: " + m + "\nKedaluwarsa: " + x)) return;
+            Batch b = new Batch();
+            b.id = id; b.itemId = it.id; b.masuk = m; b.expiry = x; b.qtyAwal = q; b.qty = q;
+            batches.add(b);
+            log("MASUK", b, q, 0, "Batch baru");
+            fe.set(LocalDate.now()); fq.setText("");
+            done();
+            info("Batch tersimpan dengan ID: " + b.id);
+        });
+        refreshers.add(() -> { fillCombo(ci, items.stream().map(this::itemLabel).collect(Collectors.toList())); upd.run(); });
+        JPanel top = new JPanel(new BorderLayout()); top.setOpaque(false);
+        top.add(west(f), BorderLayout.NORTH); top.add(flow(add), BorderLayout.CENTER);
+        JPanel c = new JPanel(new BorderLayout(0, 8)); c.setOpaque(false);
+        c.add(top, BorderLayout.NORTH); c.add(new JScrollPane(bt.t), BorderLayout.CENTER);
+        pg.add(c, BorderLayout.CENTER);
+        return pg;
+    }
+
+    // ===================== MENU 3: MUTASI STOK KELUAR =====================
+    JComponent mutasi() {
+        JPanel pg = page("Mutasi Stok Keluar", "Pilih batch, lalu kurangi stok. Batch EXPIRED otomatis terkunci. Stok tidak boleh minus.");
+        BT bt = new BT(() -> this::aktif);
+        JTextField fq = new JTextField(8), fc = new JTextField(24);
+        JButton go = new JButton("Kurangi Stok");
+        go.addActionListener(e -> {
+            Batch b = bt.sel();
+            if (b == null) { err("Pilih batch terlebih dahulu."); return; }
+            engine();
+            Double q = parseNum(fq.getText());
+            if (q == null || q <= 0) { err("Jumlah harus lebih dari 0."); return; }
+            if (b.locked) { err("Batch " + b.id + " TERKUNCI (" + b.status + ").\nStok tidak dapat dikurangi. Gunakan Menu 6 untuk write-off."); return; }
+            if (q > b.qty + 1e-9) { err("Stok tidak cukup. Tersedia: " + fmt(b.qty)); return; }
+            if (!ok("Kurangi stok batch " + b.id + " sebanyak " + fmt(q) + "?\nSisa setelah dikurangi: " + fmt(Math.max(0, b.qty - q)))) return;
+            b.qty = Math.max(0, b.qty - q);
+            log("KELUAR", b, q, 0, fc.getText().isBlank() ? "Pengurangan stok" : fc.getText());
+            fq.setText(""); fc.setText("");
+            done();
+        });
+        JPanel f = form(); row(f, 0, "Jumlah keluar", fq); row(f, 1, "Catatan (opsional)", fc);
+        JPanel s = new JPanel(new BorderLayout()); s.setOpaque(false);
+        JLabel hint = new JLabel("Tips: pakai batch teratas (kedaluwarsa terdekat) lebih dulu - prinsip FEFO.");
+        hint.setForeground(Color.GRAY);
+        s.add(hint, BorderLayout.NORTH); s.add(west(f), BorderLayout.CENTER); s.add(flow(go), BorderLayout.SOUTH);
+        pg.add(new JScrollPane(bt.t), BorderLayout.CENTER);
+        pg.add(s, BorderLayout.SOUTH);
+        return pg;
+    }
+
+    // ===================== MENU 4: THRESHOLD =====================
+    JComponent threshold() {
+        JPanel pg = page("Batas Peringatan Kedaluwarsa", "Tiap kategori punya batas sendiri. Barang ditandai kuning jika sisa umurnya sama dengan atau kurang dari batas (hari).");
+        JTable t = mk(new String[]{"Kode", "Kategori", "Batas Peringatan (hari)"}, -1);
+        DefaultTableModel m = (DefaultTableModel) t.getModel();
+        JSpinner cs = new JSpinner(new SpinnerNumberModel(DEFAULT_HARI, 0, 365, 1));
+        JButton ab = new JButton("Simpan Batas untuk Kategori Terpilih");
+        t.getSelectionModel().addListSelectionListener(e -> {
+            int r = t.getSelectedRow();
+            if (!e.getValueIsAdjusting() && r >= 0 && r < kategori.size()) cs.setValue(kategori.get(r).warning);
+        });
+        ab.addActionListener(e -> {
+            int r = t.getSelectedRow();
+            if (r < 0) { err("Pilih kategori pada tabel dahulu."); return; }
+            Kategori k = kategori.get(r); int v = (Integer) cs.getValue();
+            if (!ok("Ubah batas peringatan kategori " + k.nama + " menjadi " + v + " hari?")) return;
+            k.warning = v; done();
+        });
+        refreshers.add(() -> {
+            int sel = t.getSelectedRow();
+            m.setRowCount(0);
+            for (Kategori k : kategori) m.addRow(new Object[]{k.kode, k.nama, k.warning});
+            if (sel >= 0 && sel < m.getRowCount()) t.setRowSelectionInterval(sel, sel);
+        });
+        JLabel note = new JLabel("Contoh: Makanan 7 hari, Obat 14 hari. Pilih kategori di tabel, atur hari, lalu simpan.");
+        note.setForeground(Color.GRAY);
+        JPanel top = new JPanel(new GridLayout(2, 1)); top.setOpaque(false);
+        top.add(flow(note));
+        top.add(flow(new JLabel("Batas peringatan (hari):"), cs, ab));
+        JPanel c = new JPanel(new BorderLayout(0, 10)); c.setOpaque(false);
+        c.add(top, BorderLayout.NORTH); c.add(new JScrollPane(t), BorderLayout.CENTER);
+        pg.add(c, BorderLayout.CENTER);
+        return pg;
+    }
+
+    // ===================== MENU 5: PERINGATAN & SORTING =====================
+    JComponent peringatan() {
+        JPanel pg = page("Peringatan & Sorting Terdekat", "Urut ascending: kedaluwarsa paling dekat di paling atas.");
+        JComboBox<String> mode = new JComboBox<>(new String[]{"Semua batch aktif", "Hanya Peringatan & Expired"});
+        BT bt = new BT(() -> {
+            boolean only = mode.getSelectedIndex() == 1;
+            return b -> aktif(b) && (!only || b.status.equals("PERINGATAN") || b.status.equals("EXPIRED"));
+        });
+        mode.addActionListener(e -> bt.reload());
+        JLabel legend = new JLabel("  Kuning = hampir kedaluwarsa (sisa hari <= batas peringatan)   |   Merah = Expired (terkunci)   |   Putih = Aman");
+        legend.setForeground(Color.GRAY);
+        JPanel top = new JPanel(new BorderLayout()); top.setOpaque(false);
+        top.add(flow(new JLabel("Tampilkan:"), mode), BorderLayout.WEST); top.add(legend, BorderLayout.CENTER);
+        JPanel c = new JPanel(new BorderLayout(0, 8)); c.setOpaque(false);
+        c.add(top, BorderLayout.NORTH); c.add(new JScrollPane(bt.t), BorderLayout.CENTER);
+        pg.add(c, BorderLayout.CENTER);
+        return pg;
+    }
+
+    // ===================== MENU 6: KARANTINA & WRITE-OFF =====================
+    JComponent karantina() {
+        JPanel pg = page("Karantina / Expired & Write-off", "Batch kedaluwarsa terkunci di sini. Musnahkan untuk mencatat kerugian.");
+        BT bt = new BT(() -> b -> b.status.equals("EXPIRED"));
+        JTextField fc = new JTextField(24);
+        JLabel potensi = new JLabel(), realisasi = new JLabel();
+        potensi.setFont(potensi.getFont().deriveFont(Font.BOLD)); realisasi.setFont(realisasi.getFont().deriveFont(Font.BOLD));
+        potensi.setForeground(RED); realisasi.setForeground(NAVY);
+        JButton one = new JButton("Musnahkan Terpilih"), all = new JButton("Musnahkan Semua Expired");
+        one.addActionListener(e -> {
+            Batch b = bt.sel();
+            if (b == null) { err("Pilih batch expired pada tabel."); return; }
+            if (JOptionPane.showConfirmDialog(this, "Musnahkan batch " + b.id + " (" + fmt(b.qty) + ")?", "Konfirmasi", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+            writeOff(b, fc.getText()); fc.setText(""); done();
+        });
+        all.addActionListener(e -> {
+            List<Batch> exp = batches.stream().filter(b -> b.status.equals("EXPIRED")).collect(Collectors.toList());
+            if (exp.isEmpty()) { info("Tidak ada batch expired."); return; }
+            if (JOptionPane.showConfirmDialog(this, "Musnahkan " + exp.size() + " batch expired?", "Konfirmasi", JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) return;
+            exp.forEach(b -> writeOff(b, fc.getText())); fc.setText(""); done();
+        });
+        refreshers.add(() -> {
+            double p = 0;
+            for (Batch b : batches) if (b.status.equals("EXPIRED")) { Item it = item(b.itemId); p += it == null ? 0 : b.qty * it.harga; }
+            potensi.setText("Potensi kerugian (belum dimusnahkan): " + IDR.format(p));
+            realisasi.setText("Kerugian terealisasi (write-off): " + IDR.format(logs.stream().filter(l -> l.tipe.equals("WRITE-OFF")).mapToDouble(l -> l.rugi).sum()));
+        });
+        JPanel s = new JPanel(new GridLayout(3, 1)); s.setOpaque(false);
+        s.add(flow(potensi)); s.add(flow(realisasi));
+        s.add(flow(new JLabel("Catatan:"), fc, one, all));
+        pg.add(new JScrollPane(bt.t), BorderLayout.CENTER);
+        pg.add(s, BorderLayout.SOUTH);
+        return pg;
+    }
+
+    void writeOff(Batch b, String cat) {
+        Item it = item(b.itemId);
+        double rugi = it == null ? 0 : b.qty * it.harga;
+        log("WRITE-OFF", b, b.qty, rugi, cat.isBlank() ? "Pemusnahan barang kedaluwarsa" : cat);
+        b.qty = 0; b.musnah = true;
+    }
+
+    // ===================== MENU 7: AUDIT TRAIL =====================
+    JComponent audit() {
+        JPanel pg = page("Audit Trail & History Log", "Riwayat seluruh aktivitas stok (terbaru di atas).");
+        JComboBox<String> fl = new JComboBox<>(new String[]{"SEMUA", "MASUK", "KELUAR", "WRITE-OFF"});
+        JTable t = mk(new String[]{"Waktu", "Tipe", "Batch ID", "Barang", "Jumlah", "Kerugian", "Catatan"}, -1);
+        DefaultTableModel m = (DefaultTableModel) t.getModel();
+        JLabel total = new JLabel(); total.setFont(total.getFont().deriveFont(Font.BOLD)); total.setForeground(RED);
+        Runnable rf = () -> {
+            m.setRowCount(0);
+            String f = (String) fl.getSelectedItem();
+            for (int i = logs.size() - 1; i >= 0; i--) {
+                Log l = logs.get(i);
+                if (!"SEMUA".equals(f) && !l.tipe.equals(f)) continue;
+                m.addRow(new Object[]{l.waktu.format(TS), l.tipe, l.batchId, l.barang, fmt(l.qty), l.rugi > 0 ? IDR.format(l.rugi) : "-", l.catatan});
+            }
+            total.setText("Total kerugian write-off: " + IDR.format(logs.stream().mapToDouble(l -> l.rugi).sum()));
+        };
+        fl.addActionListener(e -> rf.run());
+        refreshers.add(rf);
+        JPanel top = new JPanel(new BorderLayout()); top.setOpaque(false);
+        top.add(flow(new JLabel("Filter tipe:"), fl), BorderLayout.WEST); top.add(flow(total), BorderLayout.EAST);
+        JPanel c = new JPanel(new BorderLayout(0, 8)); c.setOpaque(false);
+        c.add(top, BorderLayout.NORTH); c.add(new JScrollPane(t), BorderLayout.CENTER);
+        pg.add(c, BorderLayout.CENTER);
+        return pg;
+    }
+
+    // ===================== MENU 8: KELUAR & AUTO-SAVE =====================
+    void keluar() {
+        if (JOptionPane.showConfirmDialog(this, "Simpan semua data dan keluar?", "Keluar", JOptionPane.YES_NO_OPTION) == JOptionPane.YES_OPTION) {
+            saveAll();
+            dispose();
+            System.exit(0);
+        }
+    }
+
+    public static void main(String[] args) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                for (UIManager.LookAndFeelInfo i : UIManager.getInstalledLookAndFeels())
+                    if (i.getName().equals("Nimbus")) { UIManager.setLookAndFeel(i.getClassName()); break; }
+            } catch (Exception ignored) { }
+            new StokKedaluwarsaApp().setVisible(true);
+        });
+    }
+}
